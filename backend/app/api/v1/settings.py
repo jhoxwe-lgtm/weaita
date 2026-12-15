@@ -203,6 +203,8 @@ async def update_pos_config(
         db.add(config)
 
     for field, value in data.model_dump(exclude_unset=True).items():
+        if field == "quick_products" and value is not None:
+            value = [str(product_id) for product_id in value]
         setattr(config, field, value)
 
     await db.commit()

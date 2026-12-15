@@ -139,7 +139,7 @@ async def list_products(
     db: AsyncSession = Depends(get_db),
 ):
     query = select(Product).options(
-        selectinload(Product.category),
+        selectinload(Product.category).selectinload(Category.children),
         selectinload(Product.images),
     )
 
@@ -243,7 +243,7 @@ async def search_products(
     db: AsyncSession = Depends(get_db),
 ):
     query = select(Product).options(
-        selectinload(Product.category),
+        selectinload(Product.category).selectinload(Category.children),
         selectinload(Product.images),
     ).where(
         and_(
@@ -269,7 +269,7 @@ async def get_product_by_barcode(
 ):
     result = await db.execute(
         select(Product).options(
-            selectinload(Product.category),
+            selectinload(Product.category).selectinload(Category.children),
             selectinload(Product.images),
         ).where(Product.barcode == barcode, Product.is_active == True)
     )
@@ -292,7 +292,10 @@ async def get_product(
 ):
     result = await db.execute(
         select(Product)
-        .options(selectinload(Product.category), selectinload(Product.images))
+        .options(
+            selectinload(Product.category).selectinload(Category.children),
+            selectinload(Product.images),
+        )
         .where(Product.id == product_id)
     )
     product = result.scalar_one_or_none()
@@ -316,7 +319,14 @@ async def update_product(
     current_user: User = Depends(require_permission("products:write")),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(select(Product).where(Product.id == product_id))
+    result = await db.execute(
+        select(Product)
+        .options(
+            selectinload(Product.category).selectinload(Category.children),
+            selectinload(Product.images),
+        )
+        .where(Product.id == product_id)
+    )
     product = result.scalar_one_or_none()
 
     if not product:

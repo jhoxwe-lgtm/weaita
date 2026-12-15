@@ -36,6 +36,10 @@ from app.schemas.common import Message
 router = APIRouter()
 
 
+def get_period_value(period: ReportPeriod | str) -> str:
+    return period.value if isinstance(period, ReportPeriod) else str(period)
+
+
 def get_date_range(period: ReportPeriod, date_from: Optional[date], date_to: Optional[date]) -> tuple[datetime, datetime]:
     now = datetime.now(timezone.utc)
     today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
@@ -215,11 +219,11 @@ async def get_sales_report(
             Category.name,
             func.count(SaleItem.id).label("count"),
             func.coalesce(func.sum(SaleItem.line_total), Decimal("0")).label("total"),
-            func.coalesce(func.sum(SaleItem.line_total - SaleItem.unit_price * SaleItem.quantity * (1 - SaleItem.discount / SaleItem.unit_price if SaleItem.unit_price > 0 else 0)), Decimal("0")).label("cost"),
         )
+        .select_from(Product)
         .join(SaleItem, SaleItem.product_id == Product.id)
-        .join(Category, Product.category_id == Category.id)
         .join(Sale, SaleItem.sale_id == Sale.id)
+        .join(Category, Product.category_id == Category.id)
         .where(
             Sale.created_at >= date_from,
             Sale.created_at <= date_to,
@@ -232,6 +236,7 @@ async def get_sales_report(
         revenue = row.total
         cost = await db.scalar(
             select(func.coalesce(func.sum(Product.cost_price * SaleItem.quantity), Decimal("0")))
+            .select_from(Product)
             .join(SaleItem, SaleItem.product_id == Product.id)
             .join(Sale, SaleItem.sale_id == Sale.id)
             .where(
@@ -327,7 +332,7 @@ async def get_sales_report(
     ]
 
     return SalesReport(
-        period=filters.period.value,
+        period=get_period_value(filters.period),
         total_sales=total_sales,
         total_orders=total_orders,
         avg_ticket=avg_ticket,
@@ -463,7 +468,7 @@ async def get_stock_report(
     ]
 
     return StockReport(
-        period=filters.period.value,
+        period=get_period_value(filters.period),
         total_products=total_products,
         total_value_cost=total_value_cost,
         total_value_sale=total_value_sale,
@@ -500,6 +505,7 @@ async def get_profit_report(
             Product.cost_price,
             func.coalesce(func.sum(SaleItem.quantity), 0).label("quantity_sold"),
         )
+        .select_from(Product)
         .join(SaleItem, SaleItem.product_id == Product.id)
         .join(Sale, SaleItem.sale_id == Sale.id)
         .where(
@@ -545,9 +551,10 @@ async def get_profit_report(
             Category.name,
             func.coalesce(func.sum(SaleItem.line_total), Decimal("0")).label("revenue"),
         )
+        .select_from(Product)
         .join(SaleItem, SaleItem.product_id == Product.id)
-        .join(Category, Product.category_id == Category.id)
         .join(Sale, SaleItem.sale_id == Sale.id)
+        .join(Category, Product.category_id == Category.id)
         .where(
             Sale.created_at >= date_from,
             Sale.created_at <= date_to,
@@ -560,6 +567,7 @@ async def get_profit_report(
     for row in category_profit_result:
         cat_cogs = await db.scalar(
             select(func.coalesce(func.sum(Product.cost_price * SaleItem.quantity), Decimal("0")))
+            .select_from(Product)
             .join(SaleItem, SaleItem.product_id == Product.id)
             .join(Sale, SaleItem.sale_id == Sale.id)
             .where(
@@ -605,6 +613,7 @@ async def get_profit_report(
     for row in product_profit_result:
         prod_cogs = await db.scalar(
             select(func.coalesce(func.sum(Product.cost_price * SaleItem.quantity), Decimal("0")))
+            .select_from(Product)
             .join(SaleItem, SaleItem.product_id == Product.id)
             .join(Sale, SaleItem.sale_id == Sale.id)
             .where(
@@ -628,7 +637,7 @@ async def get_profit_report(
         ))
 
     return ProfitReport(
-        period=filters.period.value,
+        period=get_period_value(filters.period),
         gross_revenue=gross_revenue,
         cost_of_goods_sold=cost_of_goods_sold,
         gross_profit=gross_profit,

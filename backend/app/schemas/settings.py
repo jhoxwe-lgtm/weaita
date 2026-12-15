@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, field_validator
 from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
@@ -86,8 +86,13 @@ class PosConfigResponse(BaseSchema):
     max_discount_percent: Decimal
     require_client: bool
     quick_products_enabled: bool
-    quick_products: List[uuid.UUID] = []
+    quick_products: List[uuid.UUID] = Field(default_factory=list)
     updated_at: datetime
+
+    @field_validator("quick_products", mode="before")
+    @classmethod
+    def normalize_quick_products(cls, value):
+        return value or []
 
 
 class PrinterConfigCreate(BaseSchema):

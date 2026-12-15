@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_, and_
+from sqlalchemy import select, func, or_, and_, text
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
 import uuid
@@ -242,8 +242,15 @@ async def create_sale(
     subtotal = Decimal("0")
     tax_amount = Decimal("0")
 
+    reserved_quantities = {}
     for item_data in data.items:
-        result = await db.execute(select(Product).where(Product.id == item_data.product_id))
+        # Lock stock rows for the duration of this transaction so concurrent
+        # sales cannot both observe and spend the same inventory.
+        result = await db.execute(
+            select(Product)
+            .where(Product.id == item_data.product_id)
+            .with_for_update()
+        )
         product = result.scalar_one_or_none()
 
         if not product:
@@ -258,11 +265,14 @@ async def create_sale(
                 detail=f"Producto {product.name} no está activo",
             )
 
-        if product.track_stock and product.stock_quantity < item_data.quantity:
+        already_reserved = reserved_quantities.get(product.id, 0)
+        if product.track_stock and product.stock_quantity - already_reserved < item_data.quantity:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Stock insuficiente para {product.name}. Disponible: {product.stock_quantity}",
             )
+
+        reserved_quantities[product.id] = already_reserved + item_data.quantity
 
         line_subtotal = item_data.unit_price * item_data.quantity
         line_discount = item_data.discount * item_data.quantity
@@ -292,8 +302,11 @@ async def create_sale(
             detail=f"El total de pagos ({payments_total}) es menor al total de la venta ({total})",
         )
 
-    # Generate sale number
+    # Serialize daily number generation in PostgreSQL. The unique constraint
+    # remains the final safeguard, while the transaction lock prevents normal
+    # concurrent requests from calculating the same number.
     today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"), {"lock_key": f"sale-number:{today}"})
     count = await db.scalar(
         select(func.count(Sale.id)).where(Sale.sale_number.like(f"V-{today}-%"))
     ) or 0
@@ -365,7 +378,9 @@ async def create_sale(
         )
         db.add(payment)
 
-    await db.commit()
+    # Load all relationships needed to build the ticket before the single
+    # transaction commit. A second commit could leave a sale without a ticket.
+    await db.flush()
     await db.refresh(sale, attribute_names=["items", "payments", "client"])
 
     # Generate ticket (simplified)
@@ -444,6 +459,38 @@ async def list_sales(
 
     return PaginatedResponse(
         items=[SaleResponse.model_validate(s) for s in sales],
+        total=total,
+        page=pagination.page,
+        page_size=pagination.page_size,
+        total_pages=(total + pagination.page_size - 1) // pagination.page_size,
+    )
+
+
+@router.get("/returns", response_model=PaginatedResponse[ReturnResponse])
+async def list_returns(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    pagination: PaginationParams = Depends(get_pagination),
+    current_user: User = Depends(require_permission("returns:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    query = select(Return).options(
+        selectinload(Return.sale),
+        selectinload(Return.user),
+        selectinload(Return.items).selectinload(ReturnItem.sale_item),
+    )
+
+    if status_filter:
+        query = query.where(Return.status == status_filter)
+
+    count_query = select(func.count()).select_from(query.subquery())
+    total = await db.scalar(count_query) or 0
+
+    query = query.offset(pagination.offset).limit(pagination.limit).order_by(Return.created_at.desc())
+    result = await db.execute(query)
+    returns = result.scalars().all()
+
+    return PaginatedResponse(
+        items=[ReturnResponse.model_validate(r) for r in returns],
         total=total,
         page=pagination.page,
         page_size=pagination.page_size,
@@ -659,38 +706,6 @@ async def create_return(
     await db.refresh(return_obj, attribute_names=["items", "sale"])
 
     return ReturnResponse.model_validate(return_obj)
-
-
-@router.get("/returns", response_model=PaginatedResponse[ReturnResponse])
-async def list_returns(
-    status_filter: Optional[str] = Query(None, alias="status"),
-    pagination: PaginationParams = Depends(get_pagination),
-    current_user: User = Depends(require_permission("returns:read")),
-    db: AsyncSession = Depends(get_db),
-):
-    query = select(Return).options(
-        selectinload(Return.sale),
-        selectinload(Return.user),
-        selectinload(Return.items).selectinload(ReturnItem.sale_item),
-    )
-
-    if status_filter:
-        query = query.where(Return.status == status_filter)
-
-    count_query = select(func.count()).select_from(query.subquery())
-    total = await db.scalar(count_query) or 0
-
-    query = query.offset(pagination.offset).limit(pagination.limit).order_by(Return.created_at.desc())
-    result = await db.execute(query)
-    returns = result.scalars().all()
-
-    return PaginatedResponse(
-        items=[ReturnResponse.model_validate(r) for r in returns],
-        total=total,
-        page=pagination.page,
-        page_size=pagination.page_size,
-        total_pages=(total + pagination.page_size - 1) // pagination.page_size,
-    )
 
 
 @router.patch("/returns/{return_id}", response_model=ReturnResponse)
